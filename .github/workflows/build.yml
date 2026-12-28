@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       cal_ref:
-        description: "calcom/cal.diy tag to build"
+        description: "calcom/cal.diy tag or commit to build"
         default: "v6.2.0"
       node_image:
         description: "Node base image for the build stages (pin a patched release)"
@@ -57,16 +57,17 @@ jobs:
           ref: ${{ env.CAL_REF }}
           path: src
 
-      - name: Swap the end-of-life node:20 base for a patched Node
+      - name: Swap the upstream node base (node:20 at v6.2.0, node:22 on main) for a pinned, patched Node
         run: |
           # Runtime stage on slim: the full image's linux-libc-dev/libpq-dev/compilers were most of the CVEs.
-          sed -i -E "s#^FROM node:20 AS runner#FROM ${RUNTIME_IMAGE} AS runner#" src/Dockerfile
+          sed -i -E "s#^FROM node:2[0-9] AS runner#FROM ${RUNTIME_IMAGE} AS runner#" src/Dockerfile
           # Prisma needs openssl at runtime; slim does not ship the binary.
           sed -i -E "s#install -y --no-install-recommends netcat-openbsd wget#install -y --no-install-recommends netcat-openbsd wget openssl ca-certificates#" src/Dockerfile
           grep -q "AS runner" src/Dockerfile && grep -q "openssl ca-certificates" src/Dockerfile
-          sed -i -E "s#node:20( |$)#${NODE_IMAGE}\1#g" src/Dockerfile
+          sed -i -E "s#node:2[0-9]( |$)#${NODE_IMAGE}\1#g" src/Dockerfile
           grep -n '^FROM' src/Dockerfile
-          ! grep -q 'node:20' src/Dockerfile
+          grep -q "^FROM ${RUNTIME_IMAGE} AS runner" src/Dockerfile
+          ! grep -qE 'node:2[0-9]( |$)' src/Dockerfile
 
       - name: Override Next.js (root resolutions; yarn install re-resolves the lockfile)
         if: env.NEXT_VERSION != ''
