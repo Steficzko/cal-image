@@ -8,11 +8,14 @@ on:
         description: "calcom/cal.diy tag to build"
         default: "v6.2.0"
       node_image:
-        description: "Node base image (pin a patched release)"
-        default: "node:22.23.4"
+        description: "Node base image for the build stages (pin a patched release)"
+        default: "node:22.24.0-trixie"
+      runtime_image:
+        description: "Node base image for the runtime stage (slim: no compilers, headers or -dev packages)"
+        default: "node:22.24.0-trixie-slim"
       next_version:
         description: "Force this Next.js version via root resolutions (empty = upstream's pin)"
-        default: ""
+        default: "16.4.6"
   push:
     branches: [main]
     paths: [".github/workflows/build.yml"]
@@ -23,8 +26,9 @@ permissions:
 
 env:
   CAL_REF: ${{ inputs.cal_ref || 'v6.2.0' }}
-  NODE_IMAGE: ${{ inputs.node_image || 'node:22.23.4' }}
-  NEXT_VERSION: ${{ inputs.next_version }}
+  NODE_IMAGE: ${{ inputs.node_image || 'node:22.24.0-trixie' }}
+  RUNTIME_IMAGE: ${{ inputs.runtime_image || 'node:22.24.0-trixie-slim' }}
+  NEXT_VERSION: ${{ github.event_name == 'push' && '16.4.6' || inputs.next_version }}
   IMAGE: ghcr.io/steficzko/cal
 
 jobs:
@@ -47,6 +51,11 @@ jobs:
 
       - name: Swap the end-of-life node:20 base for a patched Node
         run: |
+          # Runtime stage on slim: the full image's linux-libc-dev/libpq-dev/compilers were most of the CVEs.
+          sed -i -E "s#^FROM node:20 AS runner#FROM ${RUNTIME_IMAGE} AS runner#" src/Dockerfile
+          # Prisma needs openssl at runtime; slim does not ship the binary.
+          sed -i -E "s#install -y --no-install-recommends netcat-openbsd wget#install -y --no-install-recommends netcat-openbsd wget openssl ca-certificates#" src/Dockerfile
+          grep -q "AS runner" src/Dockerfile && grep -q "openssl ca-certificates" src/Dockerfile
           sed -i -E "s#node:20( |$)#${NODE_IMAGE}\1#g" src/Dockerfile
           grep -n '^FROM' src/Dockerfile
           ! grep -q 'node:20' src/Dockerfile
@@ -76,7 +85,9 @@ jobs:
 
       - name: Build (build args as upstream's release action)
         run: |
-          TAG="${IMAGE}:${CAL_REF}-node${NODE_IMAGE#node:}${NEXT_VERSION:+-next$NEXT_VERSION}"
+          NODE_VER="${RUNTIME_IMAGE#node:}"; NODE_VER="${NODE_VER%%-*}"
+          echo "NODE_VER=$NODE_VER" >> "$GITHUB_ENV"
+          TAG="${IMAGE}:${CAL_REF}-node${NODE_VER}-trixie-slim${NEXT_VERSION:+-next$NEXT_VERSION}"
           docker build --network host -f src/Dockerfile src \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --build-arg NEXT_PUBLIC_WEBAPP_URL=http://localhost:3000 \
@@ -92,7 +103,8 @@ jobs:
         run: |
           v=$(docker run --rm --entrypoint node "$TAG" -v)
           echo "runtime node: $v"
-          test "$v" = "v${NODE_IMAGE#node:}"
+          test "$v" = "v${NODE_VER}"
+          docker run --rm --entrypoint sh "$TAG" -c '. /etc/os-release; echo "runtime os: $PRETTY_NAME"; ! dpkg -l linux-libc-dev libpq-dev gcc 2>/dev/null | grep -q ^ii' 
           n=$(docker run --rm --entrypoint node -w /calcom/apps/web "$TAG" -p 'require("next/package.json").version')
           echo "runtime next: $n"
           test -z "$NEXT_VERSION" || test "$n" = "$NEXT_VERSION"
